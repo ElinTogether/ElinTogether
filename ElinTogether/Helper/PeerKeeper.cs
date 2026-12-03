@@ -693,6 +693,12 @@ internal static class PeerKeeper
                 useCopy = true;
             } else if (head.Reason != "rollback") {
                 useCopy = SameFiles(manifest, head) || have.IsNewerThan((int)head.Handover, head.SavedUtc);
+                // (a copy that lost most of the world is not the newer world, whatever its number)
+                if (useCopy && IsShrunk(manifest.Files.Length, head.Files.Length)) {
+                    EmpLog.Warning("Peer-hosted world: this game's copy {Copy} holds {Files} files against {Head} in version {N}: the store's version is laid",
+                        copy, manifest.Files.Length, head.Files.Length, head.N);
+                    useCopy = false;
+                }
             }
 
             if (useCopy && !SameFiles(manifest, head)) {
@@ -964,6 +970,28 @@ internal static class PeerKeeper
 
     private static long _handover;
     private static long _parent;
+
+    // how many files the version this keeper builds on holds (0: unknown)
+    private static int _parentFiles;
+
+    // the store's own rule (worker.js SHRINK_MIN_FILES, SHRINK_RATIO): a world of 200 files or more never goes down to
+    // less than half of them in one version (2026-12-01: a keeper's save of 26 files replaced 1859)
+    private const int ShrinkMinFiles = 200;
+    private const float ShrinkRatio = 0.5f;
+
+    internal static bool IsShrunk(int files, int before) => before >= ShrinkMinFiles && files < before * ShrinkRatio;
+
+    private static int? CountFiles(string folder)
+    {
+        try {
+            var root = Path.GetFullPath(folder).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+            return Directory.GetFiles(root, "*", SearchOption.AllDirectories)
+                .Select(f => f.Substring(root.Length).Replace('\\', '/'))
+                .Count(p => !p.StartsWith("Temp/") && !p.EndsWith(".tmp"));
+        } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) {
+            return null;
+        }
+    }
     private static float _nextBeat;
     private static float _nextPut;
     private static bool _dirty;
@@ -1029,7 +1057,9 @@ internal static class PeerKeeper
             }
 
             _handover = lease.Handover;
-            _parent = Store.Head()?.N ?? 0;
+            var head = Store.Head();
+            _parent = head?.N ?? 0;
+            _parentFiles = head?.Files.Length ?? 0;
         } catch (Exception ex) {
             return "the store did not answer: " + ex.GetBaseException().Message;
         }
@@ -1175,12 +1205,22 @@ internal static class PeerKeeper
         _putReason = "";
         _nextPut = Time.unscaledTime + PutSeconds;
         var folder = GameIO.pathCurrentSave;
-        var (parent, handover) = (_parent, _handover);
+        var (parent, handover, parentFiles) = (_parent, _handover, _parentFiles);
         var date = EClass.world?.date?.GetText(Date.TextFormat.Log) ?? "";
         var time = DateTime.UtcNow.ToString("o");
+        var sent = parentFiles;
         Later(() => {
             // (FastJoinsAndSaves: the files of the save may still be on their way to the disk)
             SaveWriter.Wait();
+            // (the store refuses it too, "shrunk": said here with the counts, and never sent)
+            var files = CountFiles(folder);
+            sent = files ?? parentFiles;
+            if (files is { } count && IsShrunk(count, parentFiles)) {
+                EmpLog.Warning("Peer-hosted world: the save holds {Files} files against {Parent} in version {Version}: " +
+                               "not sent, the world in the store stays as it was", count, parentFiles, parent);
+                return StoreReply<long>.No("shrunk");
+            }
+
             var reply = Store.Put(folder, parent, handover, reason, date, time);
             // a version of this lease whose answer was lost: the head is ours, put again over it
             if (reply.Error == "parent_mismatch" && reply.Number > parent) {
@@ -1192,6 +1232,7 @@ internal static class PeerKeeper
             _putting = false;
             if (reply is { Ok: true }) {
                 _parent = reply.Value;
+                _parentFiles = sent;
                 EmpLog.Information("Peer-hosted world: version {Version} ({Reason}) in the store", reply.Value, reason);
             } else if (reply?.Error == "rolled_back" && NetSession.Instance.Transport is ElinNetHost host) {
                 RolledBack(host, reply.Number);

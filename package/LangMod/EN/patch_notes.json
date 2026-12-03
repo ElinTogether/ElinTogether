@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.0.69",
+    "date": "2026-12-03",
+    "title": "the public world restored and guarded, base pets answer again",
+    "bullets": [
+      "Pets living in a player's base could refuse orders such as \"go home\" (issue 87): a base's residents lose their owner when the base comes back to the world, and the host then took them for nobody's.",
+      "Public world: on 2026-12-01 a keeper's last save went up with only the map it stood on, and the world lost every other map (players kept their characters)."
+    ]
+  },
+  {
     "version": "1.0.66",
     "date": "2026-11-25",
     "title": "pets, the reserve and the commons",
