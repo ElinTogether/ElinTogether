@@ -152,7 +152,8 @@ public class ActionModeCombat
         }
 
         if (net.IsClient) {
-            var ready = SelfDecided;
+            // (asleep, fainted or paralyzed: no decision can come, the round goes on without one, issue 100)
+            var ready = SelfDecided || EClass.pc.IsDisabled;
             if (_lastReportedReady != ready) {
                 _lastReportedReady = ready;
                 EmpLog.Debug("Combat ready report {CombatDecided}", ready);
@@ -335,10 +336,12 @@ public class ActionModeCombat
 
             case CombatPhase.Deciding: {
                 // a dead player (permadeath, waiting for a revive at a bartender) has no turn to decide: the round
-                // went on hold until it left the game (GitHub issue 68). The host's own death alike
-                var allDecided = (SelfDecided || EClass.pc.isDead) && players.All(p =>
+                // went on hold until it left the game (GitHub issue 68). The host's own death alike, and a player
+                // who cannot act (asleep, fainted, paralyzed: Chara.IsDisabled): a host who rested just before a fight
+                // slept through a round that waited for its choice, and nobody could do anything (issue 100)
+                var allDecided = (SelfDecided || EClass.pc.IsDisabled) && players.All(p =>
                     p.CharaUid == EClass.pc.uid ||
-                    p.FindChara() is not { isDead: false } chara ||
+                    p.FindChara() is not { IsDisabled: false } chara ||
                     _decided.Contains(chara.uid));
                 // (every player dead: no round at all, rather than a phase change each frame)
                 var anyAlive = !EClass.pc.isDead || players.Any(p => p.FindChara() is { isDead: false });
@@ -353,7 +356,7 @@ public class ActionModeCombat
                 // disconnected mid combat
                 var allDone = EClass.pc.HasNoGoal && players.All(p =>
                     p.CharaUid == EClass.pc.uid ||
-                    p.FindChara() is not { isDead: false } chara ||
+                    p.FindChara() is not { IsDisabled: false } chara ||
                     _done.Contains(chara.uid));
                 if (allDone) {
                     ChangePhase(net, CombatPhase.Deciding);
@@ -381,7 +384,7 @@ public class ActionModeCombat
     private static void UpdateDecideMessage()
     {
         // (a dead player has nothing to decide: "Decide your next action" was shown under the death banner)
-        if (Phase != CombatPhase.Deciding || EClass.pc.isDead) {
+        if (Phase != CombatPhase.Deciding || EClass.pc.IsDisabled) {
             WaitForSelf = false;
             return;
         }
