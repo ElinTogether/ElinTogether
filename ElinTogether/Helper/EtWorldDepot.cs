@@ -200,6 +200,56 @@ internal static class EtWorldDepot
         }
     }
 
+    /// <summary>
+    ///     Signed GETs sent side by side: the files of a world one at a time took over four minutes for the 1859 files
+    ///     of the restored public world from Europe, far more from China, with nothing on screen (issue 103). The
+    ///     answers in the order of <paramref name="paths" />
+    /// </summary>
+    internal static (int Status, JObject? Json, byte[] Body)[] GetMany(string address, string keyFile, ulong steam, string name,
+        IReadOnlyList<string> paths, int parallel)
+    {
+        lock (_gate) {
+            try {
+                Use(address, keyFile);
+            } catch (No no) {
+                throw new IOException("the world service address is not usable: " + no.Message);
+            }
+
+            if (!_registered) {
+                Register(steam, name);
+            }
+
+            // (Mono lets two connections to a host by default)
+            var point = ServicePointManager.FindServicePoint(new Uri(_base));
+            point.ConnectionLimit = Math.Max(point.ConnectionLimit, parallel);
+        }
+
+        var replies = new (int Status, JObject? Json, byte[] Body)[paths.Count];
+        Exception? failed = null;
+        System.Threading.Tasks.Parallel.For(0, paths.Count, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = parallel },
+            (i, state) => {
+                try {
+                    var reply = Send("GET", paths[i], null, null, true);
+                    if (reply.Status == 401) {
+                        // (a clock to set again or a registration lost: done in turn, as one call)
+                        lock (_gate) {
+                            reply = Call("GET", paths[i], null, steam, name, null, true);
+                        }
+                    }
+
+                    replies[i] = reply;
+                } catch (Exception ex) when (ex is IOException or No) {
+                    failed = ex;
+                    state.Stop();
+                }
+            });
+        return failed switch {
+            null => replies,
+            IOException io => throw io,
+            _ => throw new IOException(failed.Message),
+        };
+    }
+
     internal static string Sha256Hex(byte[] bytes) => Sha(bytes);
 
     internal static byte[] GzipBytes(byte[] raw) => Gzip(raw);

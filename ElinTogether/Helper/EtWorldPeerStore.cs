@@ -18,6 +18,14 @@ namespace ElinTogether.Helper;
 internal sealed class EtWorldPeerStore : IWorldStore
 {
     private const long MaxWorld = 512L * 1024 * 1024;
+    private const int Batch = 64;
+    // (requests side by side: the store answers from one object, more than four only wait in its queue)
+    private const int Side = 4;
+    private static bool _noBatches;
+
+    // the download under way, for the screen (written off the main thread)
+    internal static volatile int Fetched;
+    internal static volatile int ToFetch;
 
     // path -> (sha256 of the file, its entry in the last version this game sent or read): not packed nor sent again
     private readonly Dictionary<string, (string Sha, JObject Entry)> _known = new(StringComparer.Ordinal);
@@ -360,9 +368,51 @@ internal sealed class EtWorldPeerStore : IWorldStore
         Call("POST", "/v1/w/{w}/beat", new JObject { ["handover"] = handover });
     }
 
+    /// <summary>
+    ///     The answer of GET /v1/blobs: a 4-byte big-endian count, then each blob as a 4-byte length (0xFFFFFFFF: not
+    ///     there, null) and its bytes. Null when it does not read so
+    /// </summary>
+    internal static List<byte[]?>? Unframe(byte[] body)
+    {
+        static uint U32(byte[] b, int at) => (uint)(b[at] << 24 | b[at + 1] << 16 | b[at + 2] << 8 | b[at + 3]);
+
+        if (body.Length < 4) {
+            return null;
+        }
+
+        var count = U32(body, 0);
+        var list = new List<byte[]?>();
+        var pos = 4;
+        for (var i = 0; i < count; i++) {
+            if (pos + 4 > body.Length) {
+                return null;
+            }
+
+            var length = U32(body, pos);
+            pos += 4;
+            if (length == uint.MaxValue) {
+                list.Add(null);
+                continue;
+            }
+
+            if (length > body.Length - pos) {
+                return null;
+            }
+
+            var item = new byte[length];
+            Buffer.BlockCopy(body, pos, item, 0, (int)length);
+            pos += (int)length;
+            list.Add(item);
+        }
+
+        return pos == body.Length ? list : null;
+    }
+
     public string Download(StoreVersion version, string folder, string? reuse, long handover)
     {
         var since = System.Diagnostics.Stopwatch.StartNew();
+        var whole = System.Diagnostics.Stopwatch.StartNew();
+        var fetch = new List<(StoreFile File, string Target)>();
         // what this disk holds already, by its hash (the copy kept of the world)
         var have = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (reuse is not null && Directory.Exists(reuse)) {
@@ -401,25 +451,103 @@ internal sealed class EtWorldPeerStore : IWorldStore
             }
 
             if (raw is null) {
-                KeepLease(since, handover);
-                var stored = Call("GET", "/v1/blob/" + file.Blob, rawAnswer: true);
-                if (stored.Status != 200) {
-                    return "the store did not give the file " + file.Path + ": " + stored.Status;
-                }
-
-                if (!string.Equals(EtWorldDepot.Sha256Hex(stored.Body), file.Blob, StringComparison.OrdinalIgnoreCase)) {
-                    return "the store sent a file that is not what its name says: " + file.Path;
-                }
-
-                raw = file.Enc == "gzip" ? EtWorldDepot.GunzipBytes(stored.Body, file.Size) : stored.Body;
-                if (!string.Equals(EtWorldDepot.Sha256Hex(raw), file.Sha256, StringComparison.OrdinalIgnoreCase)) {
-                    return "a file of the world is not what the version says: " + file.Path;
-                }
+                fetch.Add((file, target));
+                continue;
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.WriteAllBytes(target, raw);
         }
+
+        // the files this disk lacks (issue 103: one request each was 1859 requests, minutes with nothing on screen, and
+        // past the store's 600 a minute): 64 to a request on a store that has /v1/blobs, a few requests side by side,
+        // the lease kept in between
+        Fetched = 0;
+        ToFetch = fetch.Count;
+        EmpLog.Information("Peer-hosted world: version {N}: {Fetch} of its {Files} files to download", version.N, fetch.Count,
+            version.Files.Length);
+        if (SaveDepot.EtWorldService is not { } service) {
+            return "no world service set";
+        }
+
+        var queue = new Queue<(StoreFile File, string Target)>(fetch);
+        var slowed = 0;
+        while (queue.Count > 0) {
+            KeepLease(since, handover);
+            var groups = new List<List<(StoreFile File, string Target)>>();
+            for (var g = 0; g < Side && queue.Count > 0; g++) {
+                var group = new List<(StoreFile File, string Target)>();
+                while (group.Count < (_noBatches ? 1 : Batch) && queue.Count > 0) {
+                    group.Add(queue.Dequeue());
+                }
+
+                groups.Add(group);
+            }
+
+            var paths = groups.Select(g => _noBatches ? "/v1/blob/" + g[0].File.Blob
+                : "/v1/blobs?h=" + string.Join(",", g.Select(f => f.File.Blob))).ToList();
+            var replies = EtWorldDepot.GetMany(service.Address, service.KeyFile, PeerKeeper.PlayerId, Environment.UserName, paths, Side);
+            for (var g = 0; g < groups.Count; g++) {
+                var group = groups[g];
+                var reply = replies[g];
+                if (!_noBatches && reply.Status == 404 && (string?)reply.Json?["error"] == "not_found") {
+                    // a store without the route: one file a request, as before
+                    _noBatches = true;
+                    EmpLog.Information("Peer-hosted world: the store sends one file a request");
+                }
+
+                if (reply.Status == 429 && ++slowed <= 20) {
+                    // (the store's rate: asked again a moment later)
+                    foreach (var item in group) {
+                        queue.Enqueue(item);
+                    }
+
+                    System.Threading.Thread.Sleep(3000);
+                    continue;
+                }
+
+                List<byte[]?>? bodies = null;
+                if (!_noBatches) {
+                    bodies = reply.Status == 200 ? Unframe(reply.Body) : null;
+                    if (bodies is null || bodies.Count == 0 || bodies.Count > group.Count) {
+                        return "the store did not give the files of the world: " + reply.Status;
+                    }
+                } else if (reply.Status == 200 && paths[g].StartsWith("/v1/blob/", StringComparison.Ordinal)) {
+                    bodies = [reply.Body];
+                }
+
+                // (what came back before the route was known missing, and what did not fit in an answer: asked again)
+                for (var i = bodies?.Count ?? 0; i < group.Count; i++) {
+                    queue.Enqueue(group[i]);
+                }
+
+                for (var i = 0; i < (bodies?.Count ?? 0); i++) {
+                    var (file, target) = group[i];
+                    if (bodies![i] is not { } body) {
+                        return "the store did not give the file " + file.Path;
+                    }
+
+                    if (!string.Equals(EtWorldDepot.Sha256Hex(body), file.Blob, StringComparison.OrdinalIgnoreCase)) {
+                        return "the store sent a file that is not what its name says: " + file.Path;
+                    }
+
+                    var raw = file.Enc == "gzip" ? EtWorldDepot.GunzipBytes(body, file.Size) : body;
+                    if (!string.Equals(EtWorldDepot.Sha256Hex(raw), file.Sha256, StringComparison.OrdinalIgnoreCase)) {
+                        return "a file of the world is not what the version says: " + file.Path;
+                    }
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.WriteAllBytes(target, raw);
+                    Fetched++;
+                }
+
+                if (_noBatches && bodies is null && paths[g].StartsWith("/v1/blob/", StringComparison.Ordinal)) {
+                    return "the store did not give the file " + group[0].File.Path + ": " + reply.Status;
+                }
+            }
+        }
+
+        EmpLog.Information("Peer-hosted world: version {N} downloaded in {Seconds} s", version.N, (int)whole.Elapsed.TotalSeconds);
 
         lock (_gate) {
             foreach (var file in version.Files) {

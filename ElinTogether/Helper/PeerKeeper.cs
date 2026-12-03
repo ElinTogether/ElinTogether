@@ -539,8 +539,16 @@ internal static class PeerKeeper
             var mine = WorldHandover.Mine() ?? BestPeerCopy();
             var me = Me;
             var target = CorePath.RootSave + SaveId;
+            EtWorldPeerStore.ToFetch = 0;
             var work = Off(() => TakeAndLay(former ?? 0, me, mine, target));
+            // (a whole world to download takes a while: said every few seconds, issue 103)
+            var nextSaid = Time.realtimeSinceStartup + 3f;
             while (!work.IsCompleted) {
+                if (Time.realtimeSinceStartup >= nextSaid && EtWorldPeerStore.ToFetch >= 100) {
+                    nextSaid = Time.realtimeSinceStartup + 5f;
+                    EmpPop.Information("emp_peer_downloading".Loc(EtWorldPeerStore.Fetched, EtWorldPeerStore.ToFetch));
+                }
+
                 yield return null;
             }
 

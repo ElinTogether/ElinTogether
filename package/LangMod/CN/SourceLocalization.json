@@ -1813,5 +1813,6 @@
     "LangGeneral.emp_team_land_adopted.text": "这片土地现在属于你的队伍了。",
     "LangGeneral.emp_ui_open_after_claim.text": "请先获得土地：在草原和阿修兰德交谈。土地一归你，这个世界就会自动向好友开放。",
     "LangGeneral.emp_reserve_away.text": "这里无法更改预备队：请在主机的地图上时再更改。",
-    "LangGeneral.emp_reserve_commons.text": "不能在公共土地的石头上召回宠物：请使用你自己据点的石头。"
+    "LangGeneral.emp_reserve_commons.text": "不能在公共土地的石头上召回宠物：请使用你自己据点的石头。",
+    "LangGeneral.emp_peer_downloading.text": "正在下载公开世界：{0} / {1} 个文件……"
 }
