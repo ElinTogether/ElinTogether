@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection.Emit;
 using ElinTogether.Helper;
+using ElinTogether.Models;
 using ElinTogether.Net;
 using HarmonyLib;
 
@@ -110,6 +111,25 @@ internal static class BasePlayersPatch
             // worldmove_suite DAYS 2026-10-23)
             if (others.Any(o => member.currentZone == o.currentZone) || team == 0 && member.currentZone is { } zone && host.IsLeased(zone.uid) || CompanionHelper.OwnerOf(member) is { } owner && others.Contains(owner)) {
                 member.c_daysWithPC++;
+            }
+        }
+    }
+
+    /// <summary>
+    ///     The day is counted in the host's game only: the other players' companions are told their days together, or
+    ///     their owner's game kept showing the count they had when recruited (Workshop comment, 2026-12-03)
+    /// </summary>
+    [HarmonyPostfix]
+    [HarmonyPatch(typeof(FactionBranch), nameof(FactionBranch.OnAdvanceDay))]
+    internal static void TellDaysTogether(FactionBranch __instance)
+    {
+        if (!IsMultiplayer || NetSession.Instance.Connection is not ElinNetHost host || EClass.pc is not { } pc) {
+            return;
+        }
+
+        foreach (var member in __instance.members) {
+            if (!member.IsPC && !member.isDead && CompanionHelper.OwnerOf(member) is { } owner && owner != pc) {
+                host.Delta.AddRemote(CardSettingDelta.Create(member, CardSettingDelta.DaysTogether));
             }
         }
     }

@@ -110,6 +110,8 @@ internal partial class ElinNetHost
                 TemporaryAllyName = companion.c_altName,
                 OwnerUid = companion.CompanionOwnerUid,
             });
+            // the days together the host counted while it was away (its owner's game does not count the world's day)
+            Delta.AddRemote(CardSettingDelta.Create(companion, CardSettingDelta.DaysTogether));
 
             EmpLog.Debug("Companion {Uid} back with player {OwnerUid} at {@Pos}",
                 companion.uid, player.uid, pos);
@@ -258,6 +260,13 @@ internal partial class ElinNetHost
     /// </summary>
     private static void KeepLevels(Chara old, Chara uploaded)
     {
+        // the days together are counted by the world's day, the host's (FactionBranch.OnAdvanceDay, not run in a
+        // guest's own game): the copy of a trip alone came back with the count it left with and wiped the days the
+        // host counted, so a guest's pet only grew closer by the host's side (Workshop comment, 2026-12-03)
+        if (old.c_daysWithPC > uploaded.c_daysWithPC) {
+            uploaded.c_daysWithPC = old.c_daysWithPC;
+        }
+
         if (old.LV < uploaded.LV || (old.LV == uploaded.LV && old.exp <= uploaded.exp)) {
             return;
         }

@@ -48,6 +48,12 @@ public class CardSettingDelta : ElinDelta
     public const byte Hidden = 25;
     public const byte Generator = 26;
 
+    /// <summary>
+    ///     A character's days together (c_daysWithPC), the host's to tell: the world's day counts them in the host's
+    ///     game only, a guest's copy of its own pet never moved (Workshop comment, 2026-12-03)
+    /// </summary>
+    public const byte DaysTogether = 27;
+
     [Key(0)]
     public required RemoteCard Card { get; init; }
 
@@ -116,6 +122,7 @@ public class CardSettingDelta : ElinDelta
                 Generator => card.hp * 2 + (card.isBroken ? 1 : 0),
                 CharaSkin => card.idSkin,
                 MailOwner => card.GetInt(TeamMail.OwnerKey),
+                DaysTogether => card.c_daysWithPC,
                 _ => 0,
             },
             Blob = kind == Painting ? card.c_textureData : null,
@@ -159,7 +166,7 @@ public class CardSettingDelta : ElinDelta
         }
 
         if (net is ElinNetHost host) {
-            if (!host.ActiveRemoteCharas.TryGetValue(OriginPeer, out var sender) ||
+            if (Kind == DaysTogether || !host.ActiveRemoteCharas.TryGetValue(OriginPeer, out var sender) ||
                 (CompanionHelper.OwnerOf(chara) is { } owner ? owner != sender : !chara.IsPCFaction)) {
                 return;
             }
@@ -174,6 +181,9 @@ public class CardSettingDelta : ElinDelta
         }
 
         switch (Kind) {
+            case DaysTogether:
+                chara.c_daysWithPC = Value;
+                break;
             case AltName:
                 chara.c_altName = Text;
                 break;
@@ -242,7 +252,7 @@ public class CardSettingDelta : ElinDelta
 
     protected override void OnApply(ElinNetBase net)
     {
-        if (Kind is AltName or Restrain or Look or RideSkin or CharaSkin) {
+        if (Kind is AltName or Restrain or Look or RideSkin or CharaSkin or DaysTogether) {
             ApplyChara(net);
             return;
         }
