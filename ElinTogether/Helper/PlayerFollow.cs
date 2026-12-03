@@ -194,13 +194,15 @@ internal static class PlayerFollow
 
         // (the monsters roaming the world map are encounters, the leader's: no danger for one walking after it there,
         // bench 2026-11-04 "Danger!" at the first one in sight)
-        if (pc.hp < _hp || EClass.ui.layers.Count > 0 || (!EClass._zone.IsRegion &&
+        // (a blow, not a lower maximum: a buff ending, the life of a song gone, took hit points away with no blow and
+        // said "Danger!" with nobody around, issues 84, 96, 99)
+        if (pc.hp < _hp && pc.hp < pc.MaxHP || EClass.ui.layers.Count > 0 || (!EClass._zone.IsRegion &&
             EClass._map.charas.Any(c => c.IsHostile(pc) && !c.isDead && c.Dist(pc) < 10 && pc.CanSee(c)))) {
             Stop("emp_follow_danger");
             return;
         }
 
-        _hp = Mathf.Max(_hp, pc.hp);
+        _hp = Mathf.Min(Mathf.Max(_hp, pc.hp), pc.MaxHP);
 
         var leader = EClass._zone.IsRegion ? null : EClass._map.charas.Find(c => c.uid == _leaderUid);
         if (leader is not null && leader.currentZone == EClass._zone) {
