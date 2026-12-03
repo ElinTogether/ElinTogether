@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.0.75",
+    "date": "2026-12-03",
+    "title": "turn-based fights, Follow and pets' days together fixed",
+    "bullets": [
+      "Turn-based fights: a host who rested just before an enemy came in sight could do nothing at all, not even open the menu (issue 100).",
+      "Follow: it stopped with \"Danger!\" with nobody around, on the world map most of all, and the follower was left behind on the way (issues 84, 96, 99).",
+      "Pets of the other players: their days together only counted while they followed the host or stood on its map (Workshop comment)."
+    ]
+  },
+  {
     "version": "1.0.71",
     "date": "2026-12-03",
     "title": "the public world opens again, much faster",
